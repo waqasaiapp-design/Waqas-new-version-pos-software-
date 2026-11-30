@@ -1,0 +1,34 @@
+[
+  {
+    "pairingToken": "0f6cec9d84c2629f64964bad334980a8",
+    "manualCode": "WM-5806",
+    "shopId": "SHOP-WM-001",
+    "createdAt": 1795865928161,
+    "expiresAt": 1795866228161,
+    "status": "approved",
+    "candidateDevice": {
+      "deviceId": "DEV-TEST-B-MX0C7EKS",
+      "deviceName": "Test Android Cashier",
+      "deviceType": "Android Mobile",
+      "browser": "Chrome Mobile",
+      "os": "Android"
+    },
+    "approvedDeviceId": "DEV-TEST-B-MX0C7EKS"
+  },
+  {
+    "pairingToken": "82f0034a1a99835201bf425a19348fc6",
+    "manualCode": "WM-5979",
+    "shopId": "SHOP-WM-001",
+    "createdAt": 1795865928803,
+    "expiresAt": 1795866228803,
+    "status": "approved",
+    "candidateDevice": {
+      "deviceId": "DEV-TEST-B-MX0C7EKS",
+      "deviceName": "Test Android Cashier Re-Paired",
+      "deviceType": "Android Mobile",
+      "browser": "Chrome Mobile",
+      "os": "Android"
+    },
+    "approvedDeviceId": "DEV-TEST-B-MX0C7EKS"
+  }
+]
