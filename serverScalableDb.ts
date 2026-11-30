@@ -32,9 +32,16 @@ import {
   parseExpiryDateIso,
 } from './src/utils/inventoryAlerts.ts';
 
-const req = createRequire(import.meta.url);
 let sqliteModule: { DatabaseSync: new (path: string) => any } | null = null;
 try {
+  const req =
+    typeof require === 'function'
+      ? require
+      : createRequire(
+          typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url
+            ? import.meta.url
+            : path.join(process.cwd(), 'package.json')
+        );
   // Dynamically resolved so bundlers/older Node runtimes degrade gracefully if unavailable
   sqliteModule = req('node:' + 'sqlite');
 } catch {

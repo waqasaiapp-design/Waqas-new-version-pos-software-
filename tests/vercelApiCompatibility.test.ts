@@ -417,6 +417,19 @@ async function runTests() {
       const createShopBJson = await createShopB.json();
       assert.equal(createShopB.status, 200, `Expected Container B Create Mart 200, got ${createShopB.status}: ${JSON.stringify(createShopBJson)}`);
       assert.equal(createShopBJson.success, true);
+      const createdMartId = createShopBJson.shopId as string;
+      assert.ok(createdMartId?.startsWith('SHOP-WM-'), 'Created Mart must receive a SHOP-WM-* Mart ID');
+
+      // Immediately verify Container A Super Admin overview sees the newly created Mart ID
+      const overviewA = await fetch(`${cA.baseUrl}/api/index?__api_path=super-admin/overview`, {
+        headers: { Authorization: `Bearer ${saTokA}` },
+      });
+      assert.equal(overviewA.status, 200);
+      const overviewAJson = await overviewA.json();
+      assert.ok(
+        (overviewAJson.shops || []).some((s: any) => s.id === createdMartId),
+        `Container A overview must immediately include newly created Mart ${createdMartId}`
+      );
 
       // Immediately open Multi Connect QR on Container B using Super Admin token from Container A
       const qrSaB = await fetch(`${cB.baseUrl}/api/index?__api_path=devices/pairing-session`, {
@@ -426,7 +439,16 @@ async function runTests() {
       });
       assert.equal(qrSaB.status, 200);
 
-      // Newly created Mart Owner logs in on Container A, opens Multi Connect QR on Container B
+      // Newly created Mart Owner logs in on Container A via BOTH generated Mart ID and Shop Username
+      const ownerLoginByIdA = await fetch(`${cA.baseUrl}/api/index?__api_path=auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ portal: 'shop', identifier: createdMartId, password: 'MartPass#2026' }),
+      });
+      assert.equal(ownerLoginByIdA.status, 200, `Mart Login by generated Mart ID ${createdMartId} must succeed on Container A`);
+      const ownerLoginByIdJson = await ownerLoginByIdA.json();
+      assert.equal(ownerLoginByIdJson.shop?.id, createdMartId);
+
       const ownerLoginA = await fetch(`${cA.baseUrl}/api/index?__api_path=auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

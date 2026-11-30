@@ -3838,7 +3838,8 @@ export default function App() {
   // SUBSCRIPTION EXPIRED / RESTRICTED LOCK SCREEN (Preserves all POS records in isolated DB)
   if (!hasValidAuthSession && !isPairedTerminal && subscriptionLockout) {
     return (
-      <div className="min-h-[100dvh] w-full bg-gradient-to-br from-slate-950 via-[#1b0b10] to-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-6">
+      <>
+        <div className="min-h-[100dvh] w-full bg-gradient-to-br from-slate-950 via-[#1b0b10] to-slate-950 text-slate-100 flex items-center justify-center p-4 sm:p-6">
         <div className="w-full max-w-lg bg-slate-900/95 border border-red-500/40 rounded-3xl shadow-2xl p-6 sm:p-8 space-y-6 text-center">
           <div className="w-16 h-16 rounded-2xl bg-red-500/15 border border-red-500/30 text-red-400 flex items-center justify-center mx-auto">
             <Lock className="w-8 h-8" />
@@ -3907,53 +3908,61 @@ export default function App() {
               Back to Login
             </button>
           </div>
+          </div>
         </div>
-      </div>
+        <PwaStatusManager pwaStatus={pwaStatus} syncStatus={syncStatus} />
+      </>
     );
   }
 
   // Centralized Auth Gateway when unauthenticated and not a QR-paired terminal
   if (!hasValidAuthSession && !isPairedTerminal) {
     return (
-      <LoginGateway
-        onLoginSuccess={handleLoginSuccess}
-        onPairedSuccess={handlePairedSuccess}
-        initialNotice={authNotice}
-      />
+      <>
+        <LoginGateway
+          onLoginSuccess={handleLoginSuccess}
+          onPairedSuccess={handlePairedSuccess}
+          initialNotice={authNotice}
+        />
+        <PwaStatusManager pwaStatus={pwaStatus} syncStatus={syncStatus} />
+      </>
     );
   }
 
   // SECURITY GATE: Blocks ALL private pages, routes, and POS data until unlocked
   if (appLockConfig.enabled && isAppLocked) {
     return (
-      <AppLockScreen
-        config={appLockConfig}
-        storeName={
-          authSession?.user?.role === 'SUPER_ADMIN' && superAdminModeView !== 'pos'
-            ? 'SUPER ADMIN PORTAL'
-            : branding.storeName || authSession?.shop?.shopName || 'WAQAS MART'
-        }
-        shopId={activeShopScopeId}
-        authUser={authSession?.user || null}
-        reasonMessage={appLockReason}
-        onConfigUpdated={(next) => {
-          setAppLockConfig(next);
-          cacheAppLockConfig(activeShopScopeId, next);
-        }}
-        onUnlocked={(next) => {
-          if (next) {
+      <>
+        <AppLockScreen
+          config={appLockConfig}
+          storeName={
+            authSession?.user?.role === 'SUPER_ADMIN' && superAdminModeView !== 'pos'
+              ? 'SUPER ADMIN PORTAL'
+              : branding.storeName || authSession?.shop?.shopName || 'WAQAS MART'
+          }
+          shopId={activeShopScopeId}
+          authUser={authSession?.user || null}
+          reasonMessage={appLockReason}
+          onConfigUpdated={(next) => {
             setAppLockConfig(next);
             cacheAppLockConfig(activeShopScopeId, next);
-          }
-          unlockedOnceInTabRef.current = true;
-          setAppLockReason(null);
-          setIsAppLocked(false);
-          if (authSession?.user?.role !== 'SUPER_ADMIN' || superAdminModeView === 'pos') {
-            syncService.connectSse();
-          }
-        }}
-        onSignOut={hasValidAuthSession ? handleSignOut : undefined}
-      />
+          }}
+          onUnlocked={(next) => {
+            if (next) {
+              setAppLockConfig(next);
+              cacheAppLockConfig(activeShopScopeId, next);
+            }
+            unlockedOnceInTabRef.current = true;
+            setAppLockReason(null);
+            setIsAppLocked(false);
+            if (authSession?.user?.role !== 'SUPER_ADMIN' || superAdminModeView === 'pos') {
+              syncService.connectSse();
+            }
+          }}
+          onSignOut={hasValidAuthSession ? handleSignOut : undefined}
+        />
+        <PwaStatusManager pwaStatus={pwaStatus} syncStatus={syncStatus} />
+      </>
     );
   }
 

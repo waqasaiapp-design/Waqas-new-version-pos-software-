@@ -54,6 +54,8 @@ export function useOfflinePwaStatus(): OfflinePwaStatus {
   const [storageInfo, setStorageInfo] = useState<StoragePersistenceInfo>(DEFAULT_STORAGE_INFO);
 
   const updateSwFnRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const updatingRef = useRef(false);
+  const reloadedOnChangeRef = useRef(false);
 
   const recheckStoragePersistence = useCallback(async () => {
     const info = await ensurePersistentOfflineStorage();
@@ -77,8 +79,15 @@ export function useOfflinePwaStatus(): OfflinePwaStatus {
     window.addEventListener('appinstalled', handleAppInstalled);
 
     let updateInterval: ReturnType<typeof setInterval> | null = null;
+    const handleControllerChange = () => {
+      if (updatingRef.current && !reloadedOnChangeRef.current) {
+        reloadedOnChangeRef.current = true;
+        window.location.reload();
+      }
+    };
 
     if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
       setOfflineReadiness((prev) => (prev === 'ready' ? 'ready' : 'caching'));
       try {
         const updateSW = registerSW({
@@ -95,7 +104,13 @@ export function useOfflinePwaStatus(): OfflinePwaStatus {
             if (registration?.active) {
               setOfflineReadiness('ready');
             }
+            if (registration?.waiting) {
+              setNeedRefresh(true);
+            }
             if (registration) {
+              if (navigator.onLine) {
+                registration.update().catch(() => {});
+              }
               updateInterval = setInterval(() => {
                 if (navigator.onLine) {
                   registration.update().catch(() => {});
@@ -117,6 +132,9 @@ export function useOfflinePwaStatus(): OfflinePwaStatus {
             if (reg?.active) {
               setOfflineReadiness('ready');
             }
+            if (reg?.waiting) {
+              setNeedRefresh(true);
+            }
           })
           .catch(() => {});
       } catch (err) {
@@ -130,11 +148,15 @@ export function useOfflinePwaStatus(): OfflinePwaStatus {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('appinstalled', handleAppInstalled);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      }
       if (updateInterval) clearInterval(updateInterval);
     };
   }, [recheckStoragePersistence]);
 
   const applySafeUpdate = useCallback(async () => {
+    updatingRef.current = true;
     setUpdating(true);
     try {
       if (updateSwFnRef.current) {
@@ -143,6 +165,7 @@ export function useOfflinePwaStatus(): OfflinePwaStatus {
         window.location.reload();
       }
     } catch {
+      updatingRef.current = false;
       setUpdating(false);
     }
   }, []);

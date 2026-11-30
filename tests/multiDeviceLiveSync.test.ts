@@ -46,6 +46,7 @@ async function runTests() {
     path.join(DATA_DIR, 'devices_db.json'),
     path.join(DATA_DIR, 'audit_logs.json'),
     path.join(DATA_DIR, 'auth_db.json'),
+    path.join(DATA_DIR, 'subscriptions_db.json'),
     path.join(DATA_DIR, 'shops', 'SHOP-WM-001.json'),
   ];
   const fileBackups = new Map<string, string>();

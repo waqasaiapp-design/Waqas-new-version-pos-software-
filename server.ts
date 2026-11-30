@@ -101,11 +101,16 @@ async function start() {
   const distPath = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
   const hasDistBuild = fs.existsSync(distIndexPath);
+  const isStartLifecycle =
+    process.env.npm_lifecycle_event === 'start' ||
+    process.env.npm_lifecycle_event === 'start:prod';
   const isExplicitDev =
-    process.env.NODE_ENV === 'development' ||
-    process.env.npm_lifecycle_event === 'dev';
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.env.WAQAS_DEV_VITE === '1' ||
+    process.argv.includes('--dev') ||
+    (process.env.NODE_ENV === 'development' && !isStartLifecycle && !hasDistBuild);
   const shouldServeDist =
-    hasDistBuild && (process.env.NODE_ENV === 'production' || !isExplicitDev);
+    hasDistBuild && (process.env.NODE_ENV === 'production' || isStartLifecycle || !isExplicitDev);
 
   // PWA Manifest with explicit application/manifest+json MIME type (prefer built dist manifest in prod)
   app.get(['/manifest.json', '/manifest.webmanifest'], (_req, res, next) => {

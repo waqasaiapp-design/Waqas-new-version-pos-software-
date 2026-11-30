@@ -185,6 +185,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [isLoading, setIsLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState<{ message: string; isAuthError: boolean } | null>(null);
   const [metrics, setMetrics] = useState<OverviewMetrics | null>(null);
   const [shops, setShops] = useState<EnrichedShop[]>([]);
   const [payments, setPayments] = useState<SubscriptionPaymentRecord[]>([]);
@@ -379,6 +380,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
   const fetchOverview = async () => {
     setIsLoading(true);
+    setOverviewError(null);
     try {
       const [res, boot] = await Promise.all([
         safeFetchJson('/api/super-admin/overview'),
@@ -406,10 +408,17 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           setDefaultPricing(res.data.defaultPricing);
         }
         setSuperAdminInfo(res.data.superAdmin || null);
+      } else {
+        const msg = res.data?.message || 'Unable to load Super Admin dashboard data from the server.';
+        const isAuthError = res.status === 401 || res.status === 403;
+        setOverviewError({ message: msg, isAuthError });
       }
       if (boot) setBootstrapInfo(boot);
     } catch (err: any) {
-      notify(err?.message || 'Failed to load Super Admin console data.', 'error');
+      const msg = err?.message || 'Failed to load Super Admin console data.';
+      const isAuthError = err?.status === 401 || err?.status === 403;
+      setOverviewError({ message: msg, isAuthError });
+      notify(msg, 'error');
     } finally {
       setIsLoading(false);
     }
@@ -1420,6 +1429,44 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-8 py-6 space-y-6">
+        {overviewError && (
+          <div
+            role="alert"
+            data-testid="super-admin-overview-error"
+            className="rounded-xl border border-red-300 bg-red-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-red-950 shadow-xs"
+          >
+            <div className="flex items-start gap-2.5 text-xs">
+              <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold text-red-900">
+                  {overviewError.isAuthError
+                    ? 'Super Admin Session Expired or Requires Re-Authentication'
+                    : 'Could Not Load Mart Accounts & Server Overview'}
+                </p>
+                <p className="text-red-800 mt-0.5 leading-relaxed">{overviewError.message}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={fetchOverview}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white border border-red-300 text-red-900 hover:bg-red-100 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out & Re-login</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Primary Super Admin Mode Selection Bar */}
         <section
           aria-label="Super Admin Primary Actions"

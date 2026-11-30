@@ -390,6 +390,7 @@ async function kvDel(key: string): Promise<void> {
 // -------------------------------------------------------------
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 let sharedKvSessionSecret: string | null = null;
+let persistedLocalSessionSecret: string | null = null;
 
 function getExplicitEnvSessionSecret(): string {
   return (
@@ -407,7 +408,8 @@ function hasConfiguredSessionSecret(): boolean {
 function getSessionSigningSecret(): string {
   return (
     getExplicitEnvSessionSecret() ||
-    sharedKvSessionSecret ||
+    (isSharedKvEnabled ? sharedKvSessionSecret : null) ||
+    persistedLocalSessionSecret ||
     EPHEMERAL_SESSION_SECRET
   );
 }
@@ -599,6 +601,7 @@ export interface AuthSessionData {
 export interface AuthDb {
   superAdmin: StoredSuperAdmin | null;
   superAdminSetupLocked?: boolean;
+  internalSessionSecret?: string;
   users: StoredUser[];
   sessions: Record<string, AuthSessionData>;
   revokedTokens?: Record<string, number>;
@@ -781,9 +784,15 @@ function normalizeLoadedAuthDb(raw: any): AuthDb {
         }
       : null;
 
+  const existingInternalSecret =
+    typeof raw?.internalSessionSecret === 'string' && raw.internalSessionSecret.length >= 32
+      ? raw.internalSessionSecret
+      : crypto.randomBytes(32).toString('hex');
+
   return {
     superAdmin: existingSa || createFixedSuperAdminRecord(),
     superAdminSetupLocked: true,
+    internalSessionSecret: existingInternalSecret,
     users,
     sessions,
     revokedTokens: raw?.revokedTokens && typeof raw.revokedTokens === 'object' ? raw.revokedTokens : {},
@@ -813,6 +822,7 @@ function loadInitialAuthDb(): AuthDb {
   const initialAuth: AuthDb = {
     superAdmin: createFixedSuperAdminRecord(),
     superAdminSetupLocked: true,
+    internalSessionSecret: crypto.randomBytes(32).toString('hex'),
     users: [
       {
         id: 'USR-SHOP-001',
@@ -847,6 +857,7 @@ function loadInitialAuthDb(): AuthDb {
 }
 
 let authDb: AuthDb = loadInitialAuthDb();
+persistedLocalSessionSecret = authDb.internalSessionSecret || null;
 
 function pruneExpiredAuthState() {
   const now = Date.now();
@@ -1937,6 +1948,9 @@ async function hydrateSharedKvIfConfigured(force = false): Promise<void> {
           }
         }
         authDb = loadedAuth;
+        if (loadedAuth.internalSessionSecret) {
+          persistedLocalSessionSecret = loadedAuth.internalSessionSecret;
+        }
       } else if (kvAuthRes.ok && !kvAuthRes.found) {
         await kvSetJson('waqas:auth_db', authDb);
       }
@@ -3254,6 +3268,9 @@ export function createApiApp(): Application {
       undefined,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({
       success: true,
@@ -3319,7 +3336,7 @@ export function createApiApp(): Application {
     };
 
     let { foundOwner: ownerUser, foundShop: matchedShop } = findOwnerAndShop();
-    if (!ownerUser && !matchedShop && isSharedKvEnabled) {
+    if ((!ownerUser || !matchedShop) && isSharedKvEnabled) {
       await hydrateSharedKvIfConfigured(true);
       ({ foundOwner: ownerUser, foundShop: matchedShop } = findOwnerAndShop());
     }
@@ -3340,6 +3357,10 @@ export function createApiApp(): Application {
 
     if (ownerUser) {
       let shop = subscriptionsDb.shops.find((s) => s.id === ownerUser!.shopId);
+      if (!shop && isSharedKvEnabled) {
+        await hydrateSharedKvIfConfigured(true);
+        shop = subscriptionsDb.shops.find((s) => s.id === ownerUser!.shopId);
+      }
       if (!shop) {
         return res.status(404).json({
           success: false,
@@ -3423,6 +3444,9 @@ export function createApiApp(): Application {
         shop.id,
         req.ip
       );
+      if (isSharedKvEnabled) {
+        await flushPendingKvWrites();
+      }
 
       return res.json({
         success: true,
@@ -3509,6 +3533,9 @@ export function createApiApp(): Application {
           shop.id,
           req.ip
         );
+        if (isSharedKvEnabled) {
+          await flushPendingKvWrites();
+        }
 
         return res.json({
           success: true,
@@ -3611,6 +3638,9 @@ export function createApiApp(): Application {
         authDb.revokedTokens[verified.jti] = verified.expiresAt;
       }
       persistAuthDb();
+      if (isSharedKvEnabled) {
+        await flushPendingKvWrites();
+      }
     }
     return res.json({ success: true, message: 'Signed out cleanly.' });
   }));
@@ -3639,6 +3669,9 @@ export function createApiApp(): Application {
       authDb.superAdmin.passwordHash = hashPassword(cleanNew, salt);
       persistAuthDb();
       recordAuditLog('SUPER_ADMIN_PASSWORD_CHANGED', authDb.superAdmin.gmail, 'SUPER_ADMIN', 'Super Admin changed password.', undefined, req.ip);
+      if (isSharedKvEnabled) {
+        await flushPendingKvWrites();
+      }
       return res.json({ success: true, message: 'Super Admin password updated.' });
     }
 
@@ -3656,6 +3689,9 @@ export function createApiApp(): Application {
     persistAuthDb();
 
     recordAuditLog('PASSWORD_CHANGED', user.username || user.email || user.id, session.role, 'Account password updated.', user.shopId, req.ip);
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, message: 'Password updated successfully.' });
   }));
 
@@ -7056,15 +7092,24 @@ export function createApiApp(): Application {
     };
   }
 
-  app.get('/api/super-admin/overview', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/super-admin/overview', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     return res.json({ success: true, ...buildSuperAdminOverviewPayload() });
-  });
+  }));
 
-  app.get('/api/subscriptions/overview', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/subscriptions/overview', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     return res.json({ success: true, ...buildSuperAdminOverviewPayload() });
-  });
+  }));
 
-  app.get('/api/super-admin/pricing', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/super-admin/pricing', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const dp = normalizeDefaultPricing(subscriptionsDb.defaultPricing);
     return res.json({
       success: true,
@@ -7072,9 +7117,12 @@ export function createApiApp(): Application {
       packages: normalizePackagesList(subscriptionsDb.packages, dp),
       pricingHistory: subscriptionsDb.pricingHistory || [],
     });
-  });
+  }));
 
-  app.get('/api/subscriptions/pricing', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/subscriptions/pricing', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const dp = normalizeDefaultPricing(subscriptionsDb.defaultPricing);
     return res.json({
       success: true,
@@ -7082,9 +7130,9 @@ export function createApiApp(): Application {
       packages: normalizePackagesList(subscriptionsDb.packages, dp),
       pricingHistory: subscriptionsDb.pricingHistory || [],
     });
-  });
+  }));
 
-  function handleUpdateSubscriptionPricing(req: Request, res: Response) {
+  async function handleUpdateSubscriptionPricing(req: Request, res: Response) {
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const current = normalizeDefaultPricing(subscriptionsDb.defaultPricing);
     const body = req.body || {};
@@ -7177,6 +7225,10 @@ export function createApiApp(): Application {
       );
     }
 
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
+
     return res.json({
       success: true,
       defaultPricing: updated,
@@ -7186,18 +7238,24 @@ export function createApiApp(): Application {
     });
   }
 
-  app.put('/api/super-admin/pricing', requireSuperAdmin, handleUpdateSubscriptionPricing);
-  app.put('/api/subscriptions/pricing', requireSuperAdmin, handleUpdateSubscriptionPricing);
+  app.put('/api/super-admin/pricing', requireSuperAdmin, asyncHandler(handleUpdateSubscriptionPricing));
+  app.put('/api/subscriptions/pricing', requireSuperAdmin, asyncHandler(handleUpdateSubscriptionPricing));
 
-  app.get('/api/super-admin/shops', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/super-admin/shops', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     return res.json({ success: true, shops: buildSuperAdminOverviewPayload().shops });
-  });
+  }));
 
-  app.get('/api/subscriptions/shops', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/subscriptions/shops', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     return res.json({ success: true, shops: buildSuperAdminOverviewPayload().shops });
-  });
+  }));
 
-  function handleCreateShop(req: Request, res: Response) {
+  async function handleCreateShop(req: Request, res: Response) {
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const {
       shopName,
@@ -7282,6 +7340,10 @@ export function createApiApp(): Application {
       });
     }
     const effectiveEmail = cleanEmail || `${effectiveUsername}@shop.local`;
+
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
 
     const dupUser = authDb.users.find(
       (u) =>
@@ -7481,6 +7543,9 @@ export function createApiApp(): Application {
       uniqueShopId,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({
       success: true,
@@ -7491,10 +7556,13 @@ export function createApiApp(): Application {
     });
   }
 
-  app.post('/api/super-admin/shops', requireSuperAdmin, handleCreateShop);
-  app.post('/api/subscriptions/shops', requireSuperAdmin, handleCreateShop);
+  app.post('/api/super-admin/shops', requireSuperAdmin, asyncHandler(handleCreateShop));
+  app.post('/api/subscriptions/shops', requireSuperAdmin, asyncHandler(handleCreateShop));
 
-  app.put('/api/super-admin/shops/:id', requireSuperAdmin, (req: Request, res: Response) => {
+  app.put('/api/super-admin/shops/:id', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const shop = subscriptionsDb.shops.find((s) => s.id === id);
@@ -7601,10 +7669,16 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, shop: { ...shop, ownerUsername: ownerUser?.username } });
-  });
+  }));
 
-  app.put('/api/subscriptions/shops/:id', requireSuperAdmin, (req: Request, res: Response) => {
+  app.put('/api/subscriptions/shops/:id', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const shop = subscriptionsDb.shops.find((s) => s.id === id);
@@ -7629,10 +7703,16 @@ export function createApiApp(): Application {
       disconnectShopClients(shop.id, 'auth:shop_restricted', `Shop status changed to ${shop.status}`);
     }
     recordAuditLog('SHOP_STATUS_UPDATED', saSession?.email || 'superadmin', 'SUPER_ADMIN', `Updated ${shop.shopName} (${shop.id}): ${prevStatus} -> ${shop.status}`, shop.id, req.ip);
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, shop });
-  });
+  }));
 
-  app.get('/api/super-admin/shops/lookup/:identifier', requireSuperAdmin, (req: Request, res: Response) => {
+  app.get('/api/super-admin/shops/lookup/:identifier', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     checkAndAutoExpireSubscriptions();
     const shop = findShopByMartOrUserId(req.params.identifier);
     if (!shop) {
@@ -7652,9 +7732,12 @@ export function createApiApp(): Application {
         hasOwnerLogin: Boolean(ownerUser && ownerUser.passwordHash && ownerUser.passwordSalt),
       },
     });
-  });
+  }));
 
-  app.post('/api/super-admin/shops/:id/terminate', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/shops/:id/terminate', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const shop = findShopByMartOrUserId(req.params.id);
     if (!shop) {
@@ -7747,6 +7830,9 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({
       success: true,
@@ -7755,9 +7841,12 @@ export function createApiApp(): Application {
       message: `Subscription ${nextStatus === 'terminated' ? 'terminated' : 'expired'} for ${shop.shopName} (${shop.id}). All POS business data remains safely preserved.`,
       serverNowMs: nowMs,
     });
-  });
+  }));
 
-  function handleUpdateShopStatus(req: Request, res: Response) {
+  async function handleUpdateShopStatus(req: Request, res: Response) {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const shop = findShopByMartOrUserId(id);
@@ -7874,13 +7963,19 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, status: newStatus, shop });
   }
 
-  app.post('/api/super-admin/shops/:id/status', requireSuperAdmin, handleUpdateShopStatus);
-  app.patch('/api/super-admin/shops/:id/status', requireSuperAdmin, handleUpdateShopStatus);
+  app.post('/api/super-admin/shops/:id/status', requireSuperAdmin, asyncHandler(handleUpdateShopStatus));
+  app.patch('/api/super-admin/shops/:id/status', requireSuperAdmin, asyncHandler(handleUpdateShopStatus));
 
-  app.post('/api/super-admin/shops/:id/reset-password', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/shops/:id/reset-password', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const shop = subscriptionsDb.shops.find((s) => s.id === id);
@@ -7979,13 +8074,16 @@ export function createApiApp(): Application {
       id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({
       success: true,
       shopId: shop.id,
       ownerUsername: shopUser.username,
       message: `Shop Owner login updated successfully (${shop.id} / ${shopUser.username}).`,
     });
-  });
+  }));
 
   app.delete('/api/super-admin/shops/:id', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
     const saSession = (req as any).superAdminSession as AuthSessionData;
@@ -8161,7 +8259,10 @@ export function createApiApp(): Application {
     });
   }));
 
-  function handleRecordPayment(req: Request, res: Response) {
+  async function handleRecordPayment(req: Request, res: Response) {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const {
       shopId,
@@ -8307,14 +8408,20 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({ success: true, payment: paymentRecord, shop });
   }
 
-  app.post('/api/super-admin/payments', requireSuperAdmin, handleRecordPayment);
-  app.post('/api/subscriptions/payments', requireSuperAdmin, handleRecordPayment);
+  app.post('/api/super-admin/payments', requireSuperAdmin, asyncHandler(handleRecordPayment));
+  app.post('/api/subscriptions/payments', requireSuperAdmin, asyncHandler(handleRecordPayment));
 
-  function handleUpdatePayment(req: Request, res: Response) {
+  async function handleUpdatePayment(req: Request, res: Response) {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const payment = subscriptionsDb.payments.find((p) => p.id === id);
@@ -8405,12 +8512,15 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({ success: true, payment, shop });
   }
 
-  app.put('/api/super-admin/payments/:id', requireSuperAdmin, handleUpdatePayment);
-  app.put('/api/subscriptions/payments/:id', requireSuperAdmin, handleUpdatePayment);
+  app.put('/api/super-admin/payments/:id', requireSuperAdmin, asyncHandler(handleUpdatePayment));
+  app.put('/api/subscriptions/payments/:id', requireSuperAdmin, asyncHandler(handleUpdatePayment));
 
   function applyShopSubscriptionRenewal(params: {
     shop: ShopAccount;
@@ -8613,7 +8723,10 @@ export function createApiApp(): Application {
     };
   }
 
-  function handleRenewSubscription(req: Request, res: Response) {
+  async function handleRenewSubscription(req: Request, res: Response) {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const {
       shopId,
@@ -8682,6 +8795,9 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({
       success: true,
       shop: applied.shop,
@@ -8692,14 +8808,17 @@ export function createApiApp(): Application {
     });
   }
 
-  app.post('/api/super-admin/shops/:id/extend-subscription', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/shops/:id/extend-subscription', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
     req.body = { ...req.body, identifier: req.params.id, shopId: req.params.id };
     return handleRenewSubscription(req, res);
-  });
-  app.post('/api/super-admin/subscriptions/renew-by-id', requireSuperAdmin, handleRenewSubscription);
-  app.post('/api/subscriptions/renew', requireSuperAdmin, handleRenewSubscription);
+  }));
+  app.post('/api/super-admin/subscriptions/renew-by-id', requireSuperAdmin, asyncHandler(handleRenewSubscription));
+  app.post('/api/subscriptions/renew', requireSuperAdmin, asyncHandler(handleRenewSubscription));
 
-  app.post('/api/super-admin/shops/:id/extend-expiry', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/shops/:id/extend-expiry', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const shop = findShopByMartOrUserId(id);
@@ -8776,20 +8895,29 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, shop, serverNowMs: Date.now() });
-  });
+  }));
 
   // -------------------------------------------------------------
   // 6B. PACKAGE SETTINGS, CUSTOM MART PRICING, ALERTS & RENEWAL REQUESTS
   // -------------------------------------------------------------
-  app.get('/api/super-admin/packages', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/super-admin/packages', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const dp = normalizeDefaultPricing(subscriptionsDb.defaultPricing);
     const packages = normalizePackagesList(subscriptionsDb.packages, dp);
     subscriptionsDb.packages = packages;
     return res.json({ success: true, packages, defaultPricing: dp, serverNowMs: Date.now() });
-  });
+  }));
 
-  app.put('/api/super-admin/packages', requireSuperAdmin, (req: Request, res: Response) => {
+  app.put('/api/super-admin/packages', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const actorLabel = saSession?.email || saSession?.fullName || 'Super Admin';
     const currentDp = normalizeDefaultPricing(subscriptionsDb.defaultPricing);
@@ -8874,6 +9002,9 @@ export function createApiApp(): Application {
       undefined,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({
       success: true,
@@ -8881,9 +9012,12 @@ export function createApiApp(): Application {
       defaultPricing: updatedDp,
       pricingHistory: subscriptionsDb.pricingHistory || [],
     });
-  });
+  }));
 
-  app.put('/api/super-admin/shops/:id/custom-pricing', requireSuperAdmin, (req: Request, res: Response) => {
+  app.put('/api/super-admin/shops/:id/custom-pricing', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const actorLabel = saSession?.email || saSession?.fullName || 'Super Admin';
     const shop = subscriptionsDb.shops.find((s) => s.id === req.params.id);
@@ -8976,10 +9110,16 @@ export function createApiApp(): Application {
       payload: { shopId: shop.id, shop: { ...shop }, serverNowMs: Date.now() },
     });
     recordAuditLog('MART_CUSTOM_PRICING_UPDATED', actorLabel, 'SUPER_ADMIN', `Updated custom pricing/discount for ${shop.shopName} (${shop.id})`, shop.id, req.ip);
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, shop, pricingHistory: subscriptionsDb.pricingHistory || [] });
-  });
+  }));
 
-  app.get('/api/super-admin/expiry-alerts', requireSuperAdmin, (req: Request, res: Response) => {
+  app.get('/api/super-admin/expiry-alerts', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     checkAndAutoExpireSubscriptions();
     const shopId = typeof req.query.shopId === 'string' ? req.query.shopId : '';
     const milestone = typeof req.query.milestone === 'string' ? req.query.milestone : '';
@@ -8987,18 +9127,24 @@ export function createApiApp(): Application {
     if (shopId) alerts = alerts.filter((a) => a.shopId === shopId);
     if (milestone) alerts = alerts.filter((a) => a.milestone === milestone);
     return res.json({ success: true, alerts, serverNowMs: Date.now() });
-  });
+  }));
 
-  app.get('/api/super-admin/renewal-requests', requireSuperAdmin, (req: Request, res: Response) => {
+  app.get('/api/super-admin/renewal-requests', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const status = typeof req.query.status === 'string' ? req.query.status : '';
     const shopId = typeof req.query.shopId === 'string' ? req.query.shopId : '';
     let requests = subscriptionsDb.renewalRequests || [];
     if (status) requests = requests.filter((r) => r.status === status);
     if (shopId) requests = requests.filter((r) => r.shopId === shopId);
     return res.json({ success: true, requests, serverNowMs: Date.now() });
-  });
+  }));
 
-  app.post('/api/super-admin/renewal-requests/:id/approve', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/renewal-requests/:id/approve', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const actorEmail = saSession?.email || saSession?.fullName || 'superadmin';
     const actorName = saSession?.fullName || 'Super Admin';
@@ -9090,6 +9236,9 @@ export function createApiApp(): Application {
       shop.id,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
 
     return res.json({
       success: true,
@@ -9100,9 +9249,12 @@ export function createApiApp(): Application {
       receiptNumber: applied.receiptNumber,
       serverNowMs: Date.now(),
     });
-  });
+  }));
 
-  app.post('/api/super-admin/renewal-requests/:id/reject', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/renewal-requests/:id/reject', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const actorEmail = saSession?.email || saSession?.fullName || 'superadmin';
     const actorName = saSession?.fullName || 'Super Admin';
@@ -9135,8 +9287,11 @@ export function createApiApp(): Application {
       payload: { shopId: reqRecord.shopId, renewalRequest: reqRecord, serverNowMs: Date.now() },
     });
     recordAuditLog('RENEWAL_REQUEST_REJECTED', actorEmail, 'SUPER_ADMIN', `Rejected renewal request ${reqRecord.id} for ${reqRecord.shopName}`, reqRecord.shopId, req.ip);
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, request: reqRecord, serverNowMs: Date.now() });
-  });
+  }));
 
   // Mart Subscription Status, Alerts & Renewal Request Routes (Allowed even when Shop is Expired)
   app.get('/api/subscription/my-status', asyncHandler(async (req: Request, res: Response) => {
@@ -9331,11 +9486,17 @@ export function createApiApp(): Application {
     return res.json({ success: true, request: requestRecord, serverNowMs: Date.now() });
   }));
 
-  app.get('/api/super-admin/devices', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/super-admin/devices', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     return res.json({ success: true, devices: buildSuperAdminOverviewPayload().devices });
-  });
+  }));
 
-  app.post('/api/super-admin/devices/:id/revoke', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/devices/:id/revoke', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const target = registeredDevices.find((d) => d.deviceId === id);
@@ -9357,10 +9518,16 @@ export function createApiApp(): Application {
       timestamp: Date.now(),
       payload: registeredDevices.filter((d) => d.shopId === targetShopId).map((d) => ({ ...d, sessionToken: undefined })),
     });
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, message: 'Device revoked.' });
-  });
+  }));
 
-  app.post('/api/super-admin/devices/:id/restore', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/devices/:id/restore', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const target = registeredDevices.find((d) => d.deviceId === id);
@@ -9375,10 +9542,16 @@ export function createApiApp(): Application {
       timestamp: Date.now(),
       payload: registeredDevices.filter((d) => d.shopId === targetShopId).map((d) => ({ ...d, sessionToken: undefined })),
     });
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, message: 'Device restored.' });
-  });
+  }));
 
-  app.delete('/api/super-admin/devices/:id', requireSuperAdmin, (req: Request, res: Response) => {
+  app.delete('/api/super-admin/devices/:id', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const { id } = req.params;
     const target = registeredDevices.find((d) => d.deviceId === id);
@@ -9395,14 +9568,20 @@ export function createApiApp(): Application {
         sseClients.delete(cid);
       }
     }
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, message: 'Device removed.' });
-  });
+  }));
 
   app.get('/api/super-admin/audit-logs', requireSuperAdmin, (_req: Request, res: Response) => {
     return res.json({ success: true, logs: auditLogs });
   });
 
-  app.post('/api/super-admin/sessions/revoke-others', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/sessions/revoke-others', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const currentTok = extractSessionTokenFromReq(req);
     const currentSess = (req as any).superAdminSession as AuthSessionData;
     let revoked = 0;
@@ -9424,8 +9603,11 @@ export function createApiApp(): Application {
       undefined,
       req.ip
     );
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, message: `Terminated ${revoked} other Super Admin session(s).` });
-  });
+  }));
 
   app.get('/api/settings/mart-owner', asyncHandler(async (req: Request, res: Response) => {
     const actor = await resolveShopActorAsync(req);
@@ -9486,7 +9668,10 @@ export function createApiApp(): Application {
     return res.json({ success: true, martOwner: shopStore.martOwner });
   }));
 
-  app.get('/api/super-admin/backup/export', requireSuperAdmin, (_req: Request, res: Response) => {
+  app.get('/api/super-admin/backup/export', requireSuperAdmin, asyncHandler(async (_req: Request, res: Response) => {
+    if (isSharedKvEnabled) {
+      await hydrateSharedKvIfConfigured(true);
+    }
     const allShopData: Record<string, any> = {};
     if (fs.existsSync(SHOPS_DIR)) {
       const files = fs.readdirSync(SHOPS_DIR);
@@ -9519,9 +9704,9 @@ export function createApiApp(): Application {
       auditLogs,
       devices: registeredDevices.map((d) => ({ ...d, sessionToken: undefined })),
     });
-  });
+  }));
 
-  app.post('/api/super-admin/backup/import', requireSuperAdmin, (req: Request, res: Response) => {
+  app.post('/api/super-admin/backup/import', requireSuperAdmin, asyncHandler(async (req: Request, res: Response) => {
     const saSession = (req as any).superAdminSession as AuthSessionData;
     const restoredData = req.body?.restoredData || req.body?.data || req.body;
     if (!restoredData || typeof restoredData !== 'object') {
@@ -9579,8 +9764,11 @@ export function createApiApp(): Application {
     }
 
     recordAuditLog('SYSTEM_BACKUP_RESTORED', saSession?.email || 'superadmin', 'SUPER_ADMIN', 'Super Admin restored multi-shop system backup.', undefined, req.ip);
+    if (isSharedKvEnabled) {
+      await flushPendingKvWrites();
+    }
     return res.json({ success: true, message: 'System backup restored across shops.' });
-  });
+  }));
 
   app.get('/api/shop/backup/export', asyncHandler(async (req: Request, res: Response) => {
     const actor = await resolveShopActorAsync(req);

@@ -20,6 +20,21 @@ self.addEventListener('sync', (event) => {
   }
 });
 
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((cacheNames) =>
+        Promise.all(
+          cacheNames
+            .filter((name) => name.startsWith('waqas-mart-cache-'))
+            .map((name) => caches.delete(name))
+        )
+      )
+      .catch(() => {})
+  );
+});
+
 self.addEventListener('message', (event) => {
   const data = event && event.data;
   if (!data) return;

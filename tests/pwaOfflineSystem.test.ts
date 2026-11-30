@@ -134,6 +134,7 @@ async function runTests() {
     action: 'create_sale',
     payload: { invoiceNumber: 'INV-1001' },
     timestamp: Date.now(),
+    retryCount: 0,
   });
   const loadedQueue = await offlineDb.loadOfflineQueueFromIdb('SHOP-OFFLINE-TEST');
   assert.equal(loadedQueue.length, 1);
@@ -218,6 +219,7 @@ async function runTests() {
       role: 'SHOP_OWNER',
       shopId: 'SHOP-OFFLINE-TEST',
       shopName: 'WAQAS TEST MART',
+      createdAt: '2026-11-01T00:00:00.000Z',
     },
   });
 
@@ -251,6 +253,7 @@ async function runTests() {
       role: 'SHOP_OWNER',
       shopId: 'SHOP-OFFLINE-TEST',
       shopName: 'WAQAS TEST MART',
+      createdAt: '2026-11-01T00:00:00.000Z',
     },
   });
 
@@ -292,7 +295,7 @@ async function runTests() {
   const adminGmail = 'muhammedsaad255251@gmail.com';
   const adminPassword = 'Waqas@097245';
 
-  const child: ChildProcess = spawn('npx', ['tsx', 'server.ts'], {
+  const child: ChildProcess = spawn('node', ['server.cjs'], {
     cwd: process.cwd(),
     env: {
       ...process.env,

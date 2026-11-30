@@ -16,16 +16,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'prompt',
         injectRegister: false,
-        includeAssets: [
-          'favicon.ico',
-          'apple-touch-icon.png',
-          'icon-192.png',
-          'icon-512.png',
-          'icon-maskable-512.png',
-          'waqas_owner_real.png',
-          '5c454cea45cc8c39a24b57a83fbbc5cf_0.webp',
-          'sw-offline-shield.js',
-        ],
+        includeAssets: [],
         manifest: {
           id: '/',
           name: 'WAQAS MART POS Software',
@@ -62,6 +53,14 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2,json}'],
+          globIgnores: [
+            '**/node_modules/**/*',
+            'sw.js',
+            'workbox-*.js',
+            'icon-192.png',
+            'icon-512.png',
+            'icon-maskable-512.png',
+          ],
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           cleanupOutdatedCaches: true,
           clientsClaim: true,
