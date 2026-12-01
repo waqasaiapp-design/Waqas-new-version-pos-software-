@@ -11,6 +11,7 @@
     "lastLoginAt": "2026-11-25T08:44:40.271Z"
   },
   "superAdminSetupLocked": true,
+  "internalSessionSecret": "61ca4945137a95d5b787cef7e72d7fa8d02309dde271548fbc3d347d7ad4f852",
   "users": [
     {
       "id": "USR-SHOP-001",

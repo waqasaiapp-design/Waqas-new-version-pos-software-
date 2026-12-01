@@ -270,6 +270,8 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [formBusy, setFormBusy] = useState(false);
   const [showCreatePwd, setShowCreatePwd] = useState(false);
   const [createFormError, setCreateFormError] = useState<string | null>(null);
+  const [createFormAuthError, setCreateFormAuthError] = useState(false);
+  const createFormRef = useRef<HTMLFormElement | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   // Action Modals Form State
@@ -554,6 +556,7 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     setFormBusy(false);
     setShowCreatePwd(false);
     setCreateFormError(null);
+    setCreateFormAuthError(false);
     setIsCreateShopOpen(true);
   };
 
@@ -602,44 +605,44 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const doCreatePasswordsMatch =
     trimmedCreatePwd.length >= 6 && trimmedCreatePwd === trimmedCreateConfirm;
 
+  const failCreateValidation = (message: string): false => {
+    setCreateFormError(message);
+    setCreateFormAuthError(false);
+    createFormRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    return false;
+  };
+
   const validateCreateFormFields = (): boolean => {
     setCreateFormError(null);
+    setCreateFormAuthError(false);
     if (!formShopName.trim() || !formOwnerName.trim()) {
-      setCreateFormError('Please enter both Mart Name and Mart Owner Name.');
-      return false;
+      return failCreateValidation('Please enter both Mart Name and Mart Owner Name.');
     }
     if (!isCreateUsernameValid) {
-      setCreateFormError(
+      return failCreateValidation(
         'Shop Username must be at least 3 characters using only letters, numbers, dots (.), underscores (_), or hyphens (-), with no spaces.'
       );
-      return false;
     }
     if (trimmedCreatePwd.length < 6) {
-      setCreateFormError('Shop Password must be at least 6 characters long.');
-      return false;
+      return failCreateValidation('Shop Password must be at least 6 characters long.');
     }
     if (trimmedCreatePwd !== trimmedCreateConfirm) {
-      setCreateFormError('Shop Password and Confirm Password do not match.');
-      return false;
+      return failCreateValidation('Shop Password and Confirm Password do not match.');
     }
     if (formPlan === 'hourly') {
       const h = Number(formHoursCount);
       if (!Number.isFinite(h) || h <= 0) {
-        setCreateFormError('Please enter valid positive hours for an Hourly subscription.');
-        return false;
+        return failCreateValidation('Please enter valid positive hours for an Hourly subscription.');
       }
     }
     if (formDiscountType === 'percent' && createDiscountVal > 100) {
-      setCreateFormError('Percentage discount cannot exceed 100%.');
-      return false;
+      return failCreateValidation('Percentage discount cannot exceed 100%.');
     }
     if (createDiscountNum > createAgreedNum) {
-      setCreateFormError('Discount cannot exceed the original subscription price.');
-      return false;
+      return failCreateValidation('Discount cannot exceed the original subscription price.');
     }
     if (createPaidNum > createFinalNum) {
-      setCreateFormError(`Amount Paid (${formatRs(createPaidNum)}) cannot exceed Final Payable (${formatRs(createFinalNum)}).`);
-      return false;
+      return failCreateValidation(`Amount Paid (${formatRs(createPaidNum)}) cannot exceed Final Payable (${formatRs(createFinalNum)}).`);
     }
     return true;
   };
@@ -650,10 +653,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     if (!validateCreateFormFields()) return;
     if (!createReviewStep) {
       setCreateReviewStep(true);
+      createFormRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
     setFormBusy(true);
+    setCreateFormError(null);
+    setCreateFormAuthError(false);
     try {
       const res = await safeFetchJson('/api/super-admin/shops', {
         method: 'POST',
@@ -684,9 +690,13 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         setIsCreateShopOpen(false);
         setCreateReviewStep(false);
         setCreateFormError(null);
+        setCreateFormAuthError(false);
         const createdShop = res.data.shop as EnrichedShop | undefined;
         const createdId = res.data.shopId || createdShop?.id || '';
         const createdUser = res.data.ownerUsername || normalizedCreateUsername;
+        if (createdShop && createdShop.id) {
+          setShops((prev) => [createdShop, ...prev.filter((s) => s.id !== createdShop.id)]);
+        }
         setCreatedShopSummary({
           shopId: createdId,
           shopName: formShopName.trim(),
@@ -697,11 +707,19 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           payment: res.data.payment,
         });
         notify(`Mart Account "${formShopName.trim()}" saved (${createdId}).`);
+        if (typeof window !== 'undefined') {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }
         await fetchOverview();
+      } else {
+        throw new Error(res.data?.message || 'Unable to create mart account.');
       }
     } catch (err: any) {
       const msg = err?.message || 'Unable to create mart account.';
+      const isAuthErr = err?.status === 401 || err?.status === 403;
+      setCreateFormAuthError(isAuthErr);
       setCreateFormError(msg);
+      createFormRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
       notify(msg, 'error');
     } finally {
       setFormBusy(false);
@@ -3068,11 +3086,25 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleCreateShop} className="p-5 sm:p-6 space-y-5 text-xs max-h-[85dvh] overflow-y-auto">
+            <form ref={createFormRef} onSubmit={handleCreateShop} noValidate className="p-5 sm:p-6 space-y-5 text-xs max-h-[85dvh] overflow-y-auto">
               {createFormError && (
-                <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-semibold flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-                  <span>{createFormError}</span>
+                <div role="alert" data-testid="create-mart-error" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-semibold flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{createFormError}</span>
+                  </div>
+                  {createFormAuthError && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCreateShopOpen(false);
+                        onSignOut();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Sign Out &amp; Re-login
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -3474,6 +3506,27 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                   />
                 </div>
               </div>
+
+              {createFormError && (
+                <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-semibold flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{createFormError}</span>
+                  </div>
+                  {createFormAuthError && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsCreateShopOpen(false);
+                        onSignOut();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-bold cursor-pointer shrink-0"
+                    >
+                      Sign Out &amp; Re-login
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-2">
                 <button

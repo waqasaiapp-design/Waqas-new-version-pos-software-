@@ -409,7 +409,7 @@ function getSessionSigningSecret(): string {
   return (
     getExplicitEnvSessionSecret() ||
     (isSharedKvEnabled ? sharedKvSessionSecret : null) ||
-    persistedLocalSessionSecret ||
+    (!isServerlessRuntime ? persistedLocalSessionSecret : null) ||
     EPHEMERAL_SESSION_SECRET
   );
 }
@@ -785,14 +785,18 @@ function normalizeLoadedAuthDb(raw: any): AuthDb {
       : null;
 
   const existingInternalSecret =
-    typeof raw?.internalSessionSecret === 'string' && raw.internalSessionSecret.length >= 32
+    !isServerlessRuntime &&
+    typeof raw?.internalSessionSecret === 'string' &&
+    raw.internalSessionSecret.length >= 32
       ? raw.internalSessionSecret
-      : crypto.randomBytes(32).toString('hex');
+      : !isServerlessRuntime
+      ? crypto.randomBytes(32).toString('hex')
+      : undefined;
 
   return {
     superAdmin: existingSa || createFixedSuperAdminRecord(),
     superAdminSetupLocked: true,
-    internalSessionSecret: existingInternalSecret,
+    ...(existingInternalSecret ? { internalSessionSecret: existingInternalSecret } : {}),
     users,
     sessions,
     revokedTokens: raw?.revokedTokens && typeof raw.revokedTokens === 'object' ? raw.revokedTokens : {},
@@ -822,7 +826,7 @@ function loadInitialAuthDb(): AuthDb {
   const initialAuth: AuthDb = {
     superAdmin: createFixedSuperAdminRecord(),
     superAdminSetupLocked: true,
-    internalSessionSecret: crypto.randomBytes(32).toString('hex'),
+    ...(!isServerlessRuntime ? { internalSessionSecret: crypto.randomBytes(32).toString('hex') } : {}),
     users: [
       {
         id: 'USR-SHOP-001',
@@ -857,7 +861,7 @@ function loadInitialAuthDb(): AuthDb {
 }
 
 let authDb: AuthDb = loadInitialAuthDb();
-persistedLocalSessionSecret = authDb.internalSessionSecret || null;
+persistedLocalSessionSecret = !isServerlessRuntime ? authDb.internalSessionSecret || null : null;
 
 function pruneExpiredAuthState() {
   const now = Date.now();
@@ -1948,7 +1952,7 @@ async function hydrateSharedKvIfConfigured(force = false): Promise<void> {
           }
         }
         authDb = loadedAuth;
-        if (loadedAuth.internalSessionSecret) {
+        if (!isServerlessRuntime && loadedAuth.internalSessionSecret) {
           persistedLocalSessionSecret = loadedAuth.internalSessionSecret;
         }
       } else if (kvAuthRes.ok && !kvAuthRes.found) {
